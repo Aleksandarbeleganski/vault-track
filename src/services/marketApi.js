@@ -12,15 +12,19 @@ export const CRYPTO_OPTIONS = [
 ];
 
 export const GOLD_WEIGHT_PRESETS = [
-  { label: '1 Troy Oz Coin (31.10g)', grams: 31.1034768 },
-  { label: '1/2 Troy Oz Coin (15.55g)', grams: 15.5517384 },
-  { label: '1/4 Troy Oz Coin (7.78g)', grams: 7.7758692 },
-  { label: '1/10 Troy Oz Coin (3.11g)', grams: 3.11034768 },
+  { label: '1g Gold Bar', grams: 1 },
+  { label: '2.5g Gold Bar', grams: 2.5 },
+  { label: '5g Gold Bar', grams: 5 },
   { label: '10g Gold Bar', grams: 10 },
   { label: '20g Gold Bar', grams: 20 },
   { label: '50g Gold Bar', grams: 50 },
   { label: '100g Gold Bar', grams: 100 },
+  { label: '1 Troy Oz Coin (31.10g)', grams: 31.1034768 },
+  { label: '1/2 Troy Oz Coin (15.55g)', grams: 15.5517384 },
+  { label: '1/4 Troy Oz Coin (7.78g)', grams: 7.7758692 },
+  { label: '1/10 Troy Oz Coin (3.11g)', grams: 3.11034768 },
 ];
+
 
 export const TROY_OZ_IN_GRAMS = 31.1034768;
 
