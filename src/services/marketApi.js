@@ -34,7 +34,9 @@ export async function fetchLiveMarketPrices() {
     goldSpotEurPerOz: null,
     cryptoEur: {},
     timestamp: new Date().toISOString(),
+    complete: false, // true when both gold and crypto prices were fetched
   };
+  let cryptoLoaded = false;
 
   // Fetch all crypto prices + PAXG (1:1 backed by 1 oz physical gold) in one free request
   const ids = [...CRYPTO_OPTIONS.map((c) => c.id), 'pax-gold'].join(',');
@@ -55,6 +57,7 @@ export async function fetchLiveMarketPrices() {
       if (cgData['pax-gold']?.eur) {
         result.goldSpotEurPerOz = cgData['pax-gold'].eur;
       }
+      cryptoLoaded = true;
     }
   } catch (err) {
     console.warn('CoinGecko live fetch warning:', err);
@@ -64,7 +67,7 @@ export async function fetchLiveMarketPrices() {
   try {
     const [xauRes, fxRes] = await Promise.all([
       fetch('https://api.gold-api.com/price/XAU'),
-      fetch('https://api.frankfurter.app/latest?from=USD&to=EUR'),
+      fetch('https://api.frankfurter.dev/v1/latest?from=USD&to=EUR'),
     ]);
     if (xauRes.ok && fxRes.ok) {
       const xauData = await xauRes.json();
@@ -77,67 +80,72 @@ export async function fetchLiveMarketPrices() {
     console.warn('Direct XAU spot fallback to PAXG used:', err);
   }
 
+  result.complete = cryptoLoaded && result.goldSpotEurPerOz !== null;
   return result;
 }
 
-// 2. Fetch real 365-day historical price series in EUR for Gold or Crypto
-export async function fetchHistoricalSeries(asset) {
-  // For Gold, pax-gold tracks 1 troy oz of physical gold 1:1 in EUR on CoinGecko
-  const coinGeckoId = asset.type === 'gold' ? 'pax-gold' : asset.coinId;
+// 2. Daily EUR prices for the last 365 days (the limit of CoinGecko's keyless API).
+// Cached per coin, because the keyless API is rate limited. Resolves to null on failure.
+const HISTORY_CACHE_MS = 30 * 60 * 1000;
+const DAY_MS = 86400000;
+const historyCache = new Map();
 
-  if (coinGeckoId) {
+function fetchDailyPrices(coinGeckoId) {
+  const cached = historyCache.get(coinGeckoId);
+  if (cached && Date.now() - cached.requestedAt < HISTORY_CACHE_MS) return cached.promise;
+
+  const promise = (async () => {
     try {
       const res = await fetch(
         `https://api.coingecko.com/api/v3/coins/${coinGeckoId}/market_chart?vs_currency=eur&days=365`
       );
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.prices) && data.prices.length > 0) {
-          // Convert [timestampMs, eurPricePerOzOrCoin] into clean daily points
-          const ozMultiplier =
-            asset.type === 'gold' ? asset.weightGrams / TROY_OZ_IN_GRAMS : 1;
-
-          return data.prices.map(([ts, unitPrice]) => ({
-            date: new Date(ts).toISOString().split('T')[0],
-            timestamp: ts,
-            unitPrice: unitPrice * ozMultiplier,
-          }));
-        }
+        if (Array.isArray(data.prices) && data.prices.length > 0) return data.prices;
       }
     } catch (err) {
-      console.warn('Historical chart fetch failed, using fallback curve:', err);
+      console.warn('Historical price fetch failed:', err);
     }
-  }
+    historyCache.delete(coinGeckoId); // Don't cache failures, so the next call retries
+    return null;
+  })();
 
-  // Fallback trajectory for Stocks/ETFs or if offline
-  return buildStockTrajectory(asset);
+  historyCache.set(coinGeckoId, { requestedAt: Date.now(), promise });
+  return promise;
 }
 
-// Helper to find closest historical unit price on a specific purchase date
+// Price series per unit (per troy oz for gold, per coin for crypto).
+// Resolves to null when real history is unavailable. Stocks have no price
+// source, so they get an illustrative curve.
+export async function fetchHistoricalSeries(asset) {
+  if (asset.type === 'stock') return buildStockTrajectory(asset);
+
+  // pax-gold tracks 1 troy oz of physical gold 1:1
+  const prices = await fetchDailyPrices(asset.type === 'gold' ? 'pax-gold' : asset.coinId);
+  if (!prices) return null;
+
+  return prices.map(([ts, unitPrice]) => ({
+    date: new Date(ts).toISOString().split('T')[0],
+    timestamp: ts,
+    unitPrice,
+  }));
+}
+
+// Closest daily price to a purchase date, or null if there is none within a day of it
 export async function lookupHistoricalPriceOnDate(coinGeckoId, dateStr) {
-  try {
-    const res = await fetch(
-      `https://api.coingecko.com/api/v3/coins/${coinGeckoId}/market_chart?vs_currency=eur&days=365`
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!Array.isArray(data.prices)) return null;
+  const targetTs = new Date(dateStr).getTime();
+  if (Number.isNaN(targetTs) || targetTs > Date.now()) return null;
 
-    const targetTs = new Date(dateStr).getTime();
-    let closest = data.prices[0];
-    let minDiff = Math.abs(data.prices[0][0] - targetTs);
+  const prices = await fetchDailyPrices(coinGeckoId);
+  if (!prices) return null;
 
-    for (const point of data.prices) {
-      const diff = Math.abs(point[0] - targetTs);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closest = point;
-      }
-    }
-    return closest ? Number(closest[1].toFixed(2)) : null;
-  } catch {
-    return null;
-  }
+  const [ts, price] = prices.reduce((best, point) =>
+    Math.abs(point[0] - targetTs) < Math.abs(best[0] - targetTs) ? point : best
+  );
+  if (Math.abs(ts - targetTs) > DAY_MS) return null;
+
+  // Significant digits rather than decimals, so low-priced coins keep their precision
+  return Number(price.toPrecision(8));
 }
 
 function buildStockTrajectory(asset) {

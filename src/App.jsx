@@ -69,12 +69,13 @@ export default function App() {
   const [livePrices, setLivePrices] = useState({
     goldSpotEurPerOz: null,
     cryptoEur: {},
-    timestamp: null,
+    timestamp: null, // Last time every price was updated
+    complete: false,
   });
   const [loadingPrices, setLoadingPrices] = useState(false);
 
   const [selectedAssetId, setSelectedAssetId] = useState(() => assets[0]?.id || null);
-  const [chartData, setChartData] = useState([]);
+  const [chartData, setChartData] = useState({ assetId: null, series: undefined });
   const [chartRange, setChartRange] = useState('SINCE_BUY');
 
   // Add Investment Form State
@@ -92,6 +93,7 @@ export default function App() {
   const [cryptoBuyPrice, setCryptoBuyPrice] = useState('');
   const [cryptoFeePct, setCryptoFeePct] = useState('0.1');
   const [lookingUpPrice, setLookingUpPrice] = useState(false);
+  const [failedLookupKey, setFailedLookupKey] = useState(null);
 
   // Stock/ETF-specific fields
   const [stockTicker, setStockTicker] = useState('VWCE');
@@ -110,7 +112,13 @@ export default function App() {
   const refreshPrices = async () => {
     setLoadingPrices(true);
     const data = await fetchLiveMarketPrices();
-    setLivePrices(data);
+    // Keep the last known prices for anything that failed to load
+    setLivePrices((prev) => ({
+      goldSpotEurPerOz: data.goldSpotEurPerOz ?? prev.goldSpotEurPerOz,
+      cryptoEur: { ...prev.cryptoEur, ...data.cryptoEur },
+      timestamp: data.complete ? data.timestamp : prev.timestamp,
+      complete: data.complete,
+    }));
     setLoadingPrices(false);
   };
 
@@ -206,15 +214,19 @@ export default function App() {
   const activeAsset =
     enrichedAssets.find((a) => a.id === selectedAssetId) || enrichedAssets[0] || null;
 
-  // Fetch historical chart whenever selected asset changes
+  // Fetch historical chart whenever the selected asset changes. Also runs after each
+  // price refresh, which retries a failed load (successful loads are cached).
   useEffect(() => {
-    if (!activeAsset) {
-      setChartData([]);
-      return;
-    }
+    if (!activeAsset) return;
+    const assetId = activeAsset.id;
     let cancelled = false;
     fetchHistoricalSeries(activeAsset).then((series) => {
-      if (!cancelled) setChartData(series);
+      if (cancelled) return;
+      setChartData((prev) =>
+        series === null && prev.assetId === assetId && prev.series
+          ? prev
+          : { assetId, series }
+      );
     });
     return () => {
       cancelled = true;
@@ -223,9 +235,28 @@ export default function App() {
     activeAsset?.id,
     activeAsset?.type,
     activeAsset?.coinId,
-    activeAsset?.weightGrams,
     activeAsset?.manualCurrentUnitPrice,
+    livePrices,
   ]);
+
+  // undefined = still loading, null = unavailable. Never show another asset's series.
+  const activeSeries =
+    chartData.assetId === activeAsset?.id ? chartData.series : undefined;
+
+  let valuationNote = 'Live market valuation';
+  if (!livePrices.complete) {
+    if (livePrices.timestamp) {
+      const updatedAt = new Date(livePrices.timestamp).toLocaleTimeString('de-DE', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      valuationNote = `Some prices not updated since ${updatedAt}`;
+    } else if (loadingPrices) {
+      valuationNote = 'Loading live prices...';
+    } else {
+      valuationNote = 'Some live prices unavailable, using purchase prices';
+    }
+  }
 
   // Portfolio-wide totals
   const portfolioSummary = useMemo(() => {
@@ -236,13 +267,16 @@ export default function App() {
     return { totalInvested, totalCurrent, totalProfit, totalMarginPct };
   }, [enrichedAssets]);
 
+  const lookupKey = `${selectedCoinId}|${purchaseDate}`;
+
   const handleAutoFillCryptoPrice = async () => {
+    setFailedLookupKey(null);
     setLookingUpPrice(true);
     const historical = await lookupHistoricalPriceOnDate(selectedCoinId, purchaseDate);
     if (historical) {
       setCryptoBuyPrice(String(historical));
-    } else if (livePrices.cryptoEur[selectedCoinId]?.price) {
-      setCryptoBuyPrice(String(livePrices.cryptoEur[selectedCoinId].price));
+    } else {
+      setFailedLookupKey(lookupKey);
     }
     setLookingUpPrice(false);
   };
@@ -335,7 +369,8 @@ export default function App() {
           {livePrices.goldSpotEurPerOz && (
             <div className="live-pill">
               <span className="dot" />
-              Live Gold Spot: <strong>{formatEur(livePrices.goldSpotEurPerOz)}/oz</strong>
+              {livePrices.complete ? 'Live Gold Spot' : 'Gold Spot'}:{' '}
+              <strong>{formatEur(livePrices.goldSpotEurPerOz)}/oz</strong>
             </div>
           )}
           <button
@@ -355,7 +390,7 @@ export default function App() {
         <div className="kpi-card">
           <span className="kpi-label">Total Portfolio Value</span>
           <strong className="kpi-value">{formatEur(portfolioSummary.totalCurrent)}</strong>
-          <span className="kpi-sub">Live market valuation</span>
+          <span className="kpi-sub">{valuationNote}</span>
         </div>
 
         <div className="kpi-card">
@@ -560,6 +595,12 @@ export default function App() {
                       />
                     </label>
                   </div>
+                  {failedLookupKey === lookupKey && (
+                    <p className="field-hint">
+                      No price found for this date. Auto-fill covers the last 365 days
+                      only. Please enter the price yourself, or try again in a minute.
+                    </p>
+                  )}
                 </>
               )}
 
@@ -689,13 +730,14 @@ export default function App() {
               </div>
 
               <PriceChart
-                data={chartData}
+                data={activeSeries}
                 quantity={activeAsset.quantity}
                 breakEvenTotal={activeAsset.totalCost}
                 purchaseDate={activeAsset.purchaseDate}
                 assetName={activeAsset.name}
                 range={chartRange}
                 onRangeChange={setChartRange}
+                isEstimate={activeAsset.type === 'stock'}
               />
 
               {activeAsset.type === 'gold' && (

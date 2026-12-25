@@ -274,6 +274,11 @@ select:focus {
   color: #fde68a;
 }
 
+.field-hint {
+  font-size: 0.78rem;
+  color: #fde68a;
+}
+
 .inline-input-btn {
   display: flex;
   gap: 6px;
@@ -447,6 +452,12 @@ select:focus {
   height: auto;
   display: block;
   cursor: crosshair;
+}
+
+.chart-note {
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .chart-empty {

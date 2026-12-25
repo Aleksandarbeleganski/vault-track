@@ -8,6 +8,7 @@ export default function PriceChart({
   assetName,
   range,
   onRangeChange,
+  isEstimate = false,
 }) {
   const [hoverIndex, setHoverIndex] = useState(null);
 
@@ -25,6 +26,15 @@ export default function PriceChart({
     const slice = cutoff > 0 ? data.filter((d) => d.timestamp >= cutoff) : data;
     return slice.length >= 2 ? slice : data.slice(-14);
   }, [data, range, purchaseDate]);
+
+  if (data === null) {
+    return (
+      <div className="chart-empty">
+        Price history for {assetName} is unavailable right now. It will retry
+        automatically.
+      </div>
+    );
+  }
 
   if (!filteredData || filteredData.length < 2) {
     return (
@@ -203,6 +213,12 @@ export default function PriceChart({
           {points[points.length - 1].date}
         </text>
       </svg>
+      {isEstimate && (
+        <p className="chart-note">
+          Illustrative curve between your buy price and current price, not real market
+          history.
+        </p>
+      )}
     </div>
   );
 }
